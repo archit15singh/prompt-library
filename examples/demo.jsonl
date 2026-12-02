@@ -1,0 +1,5 @@
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Review the documentation patch for incorrect setup instructions. Cite file and line for each finding."}]}}
+{"type":"event_msg","payload":{"type":"user_message","message":"Review the documentation patch for incorrect setup instructions. Cite file and line for each finding."}}
+{"type":"event_msg","payload":{"type":"user_message","message":"Check these README changes for broken setup steps. Report findings first with file references."}}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Turn the meeting notes into decisions and action items with owners and due dates."}]}}
+{"type":"event_msg","payload":{"type":"user_message","message":"Summarize these meeting notes. Capture decisions and give every follow-up an owner and a deadline."}}

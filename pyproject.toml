@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "codex-prompt-library"
+version = "0.1.0"
+description = "Cluster your Codex session prompts into a searchable local library"
+readme = "README.md"
+requires-python = ">=3.10"
+license = {file = "LICENSE"}
+
+[project.scripts]
+prompt-library = "prompt_library:main"
+
+[tool.setuptools]
+py-modules = ["prompt_library"]
