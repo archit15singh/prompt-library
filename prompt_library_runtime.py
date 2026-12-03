@@ -21,7 +21,8 @@ REDACTIONS = (
     (re.compile(r"\b(?:sk-|gh[pousr]_|github_pat_|glpat-|xox[baprs]-|hf_|sb_secret_)[A-Za-z0-9_-]{16,}\b"), "[REDACTED]"),
     (re.compile(r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|\bAIza[A-Za-z0-9_-]{35}\b"), "[REDACTED]"),
     (re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b"), "[REDACTED]"),
-    (re.compile(r"(?i)(\b(?:password|passwd|api[_ -]?key|secret|token)\s*[:=]\s*)(?:\"[^\"\n]*\"|'[^'\n]*'|[^\s,;\]<>]+)"), r"\1[REDACTED]"),
+    (re.compile(r"(?i)(\b(?:password|passwd|api[_ -]?key|secret|token)\s*[:=]\s*)"
+                r"(?!\s|\[REDACTED\])(?:\"[^\"\n]*\"|'[^'\n]*'|[^\s,;\]<>]+)"), r"\1[REDACTED]"),
     (re.compile(r"(https?://hooks\.slack\.com/services/)[^\s\"'<>]+|(?:https?://(?:canary\.)?discord(?:app)?\.com/api/webhooks/)[^\s\"'<>]+"), "[REDACTED WEBHOOK]"),
 )
 TOKEN_FIELDS = ("input_tokens", "cached_input_tokens", "output_tokens", "reasoning_output_tokens")
