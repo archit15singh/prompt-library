@@ -114,39 +114,63 @@ Start a new Codex session and ask it to use the prompt library for a recurring t
 python3 -m unittest discover -s tests -v
 ```
 
+| Layer | Coverage |
+| --- | --- |
+| Unit | Session parsing and provenance, deduplication, month and time-zone boundaries, credential masking, token accounting, atomic writes, partition validation, ranking and eval scoring |
+| CLI integration | Refresh and search, concurrent refreshes, invalid model output, failed model calls and retries, private library and usage files, resumable backfill |
+| HTTP integration | Loopback viewer, search and group selection, monthly archive switching, empty and corrupt libraries, HTML escaping and host restrictions |
+| Live eval | Clustering and family consolidation, retrieval, representative examples, skill links, template placeholders, abstention, latency and token usage |
+| Downstream eval | Matched Codex runs with and without a retrieved template, scored against task-specific rubrics |
+
+The deterministic tests use temporary data and a fake Codex process. The CI
+workflow runs them on Linux and macOS and checks that the installed CLI starts.
+
 ## Live evaluation
 
-Run `python3 evals/run.py` to evaluate one live curation run through the CLI.
-Add `--backfill` to evaluate the resumable archive path on that same fixture.
-It creates a temporary library using 14 synthetic prompts with labeled intents,
-four example skills, and ten separate retrieval queries. The JSON report includes
-pairwise clustering precision and recall, top-result accuracy (including queries
-with no relevant group), expected skill links, and template placeholder coverage.
-The results measure curation and retrieval on this fixture. They vary by model
-and do not measure how well a later agent executes the retrieved workflow.
+```sh
+python3 evals/run.py --model gpt-6.1-terra --reasoning-effort medium --check
+python3 evals/run.py --model gpt-6.1-terra --reasoning-effort medium --backfill --check
+python3 evals/run.py --model gpt-6.1-terra --reasoning-effort medium --suite consolidation --check
+```
 
-In the initial live comparison, clustering precision and recall were both 100%
-on the fixture, and all four expected skill links were present in both runs.
-Search went from 8/10 to 10/10 after it stopped matching on common function words
-alone. Both out-of-scope queries then returned an empty result.
+The standard suite runs 10 held-out retrieval queries against 14 synthetic
+prompts. The consolidation suite uses 11 prompts and 13 queries to check
+paraphrase merging, distinct action templates in one workflow family,
+browse-only prompts, and plausible queries with no matching workflow. Each
+command uses a temporary library and a live Codex model.
 
-With GPT-6.1 Terra at medium effort, both the single refresh and the batched
-backfill retrieved the correct result or abstained on all 10 queries. The
-refresh scored 100% pairwise precision and recall. The backfill scored 92.3%
-precision and 100% recall because its catch-all grouped two unrelated one-offs.
-Both assigned all 14 prompts and linked all four expected skills. After prompting
-the backfill to keep clear one-off intents separate when the group budget allows,
-a rerun reached 100% pairwise precision and recall, with the same retrieval score.
+The JSON reports include pairwise cluster precision and recall, top-result
+accuracy, in-scope recall and mean reciprocal rank at three, out-of-scope
+abstention, duplicate families, original-prompt coverage, example provenance,
+skill links, and template placeholders. The consolidation report also scores
+family precision, recall, and retrieval visibility. Curation time, CLI query
+p95, and token counts support comparisons across configurations. Query p95
+includes process startup.
+
+Pass `--check` to make failed fixture thresholds exit with status 1. The
+thresholds in `evals/run.py` are regression floors. Live model outputs can vary
+across runs and the fixtures are synthetic.
+
+### Audit an existing library
+
+```sh
+python3 evals/audit.py --library ~/.local/share/prompt-library/library.json --check
+```
+
+The local audit reports cluster size, duplicate assignments, representative
+integrity, source coverage, and how many reusable clusters have evidence from
+multiple human sessions. It works on hourly snapshots and monthly archives.
+It prints aggregate counts without sending data to a model.
 
 ### Downstream task comparison
 
-Run `python3 evals/downstream.py` to compare three held-out synthetic tasks with
-and without the matching generated template. Both conditions use independent
-ephemeral Codex runs with the same task text and model. The report includes the
-answers and rubric checks for a documentation review, meeting summary, and
-release notes. It makes one curation call and six task calls.
+```sh
+python3 evals/downstream.py --model gpt-6.1-terra --reasoning-effort medium
+```
 
-The initial run scored 12/13 without templates and 13/13 with templates. The
-difference was the separation of meeting decisions from follow-ups. The
-documentation and release-note tasks tied. This small comparison measures
-checklist adherence on the fixture.
+Compares four held-out synthetic tasks with and without the retrieved template.
+The tasks cover setup documentation review, meeting notes, a release summary,
+and recovery of a stopped worker. Both conditions use independent ephemeral
+Codex runs with the same task text, model and effort. The report records the
+actual retrieved intent, answers, matched criteria, and paired scores.
+Use `--repeats 2` to repeat each paired task on the same curated library.

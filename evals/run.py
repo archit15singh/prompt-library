@@ -1,13 +1,20 @@
 """Evaluate live Codex curation and local retrieval on labeled synthetic data."""
 
 import argparse
+from collections import Counter, defaultdict
 from itertools import combinations
+from math import ceil
 import json
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import time
+
+if __package__:
+    from . import consolidation
+else:
+    import consolidation
 
 ROOT = Path(__file__).resolve().parents[1]
 CASES = {
@@ -61,73 +68,172 @@ def pairs(groups):
     return {frozenset(pair) for group in groups for pair in combinations(group, 2)}
 
 
-def build_fixture(directory, model, effort=None, backfill=False):
-    session = directory / "session.jsonl"
+def build_fixture(directory, model, effort=None, backfill=False, cases=CASES, skills=SKILLS):
+    sessions = directory / "sessions"
+    sessions.mkdir()
     catalog = directory / "skills"
+    catalog.mkdir()
     library = directory / "library.json"
-    with session.open("w", encoding="utf-8") as stream:
-        # Interleave intents so adjacency cannot stand in for clustering.
-        for index in range(max(map(len, CASES.values()))):
-            for prompts in CASES.values():
-                if index < len(prompts):
-                    row = {"type": "event_msg", "timestamp": "2026-11-15T00:00:00Z",
-                           "payload": {"type": "user_message", "message": prompts[index]}}
-                    stream.write(json.dumps(row) + "\n")
-    for name, description in SKILLS.values():
+    # Use independent human sessions so we can check provenance and example diversity.
+    index = 0
+    for offset in range(max(map(len, cases.values()))):
+        for prompts in cases.values():
+            if offset >= len(prompts):
+                continue
+            index += 1
+            rows = [
+                {"type": "session_meta", "payload": {"source": "cli", "id": f"fixture-{index}"}},
+                {"type": "event_msg", "timestamp": "2026-11-15T00:00:00Z",
+                 "payload": {"type": "user_message", "message": prompts[offset]}},
+            ]
+            (sessions / f"session-{index:02}.jsonl").write_text(
+                "".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8",
+            )
+    for name, description in skills.values():
         skill = catalog / name / "SKILL.md"
         skill.parent.mkdir(parents=True)
         skill.write_text(f"---\nname: {name}\ndescription: {description}\n---\n", encoding="utf-8")
     operation = ["backfill", "--month", "2026-11", "--batch-size", "7"] if backfill else ["refresh"]
-    # Positional paths precede flags because the CLI supports multiple input paths.
-    cli(library, operation[0], str(session), "--skills", str(catalog), *operation[1:],
+    cli(library, operation[0], str(sessions), "--skills", str(catalog), *operation[1:],
         *(["--model", model] if model else []), *(["--reasoning-effort", effort] if effort else []))
     return library
 
 
-def evaluate(model, effort=None, backfill=False):
-    started = time.monotonic()
+def precision_recall(expected, actual):
+    shared = len(expected & actual)
+    return {
+        "precision": shared / len(actual) if actual else float(not expected),
+        "recall": shared / len(expected) if expected else 1.0,
+    }
+
+
+def family_metrics(groups, labels, expected_families):
+    expected, actual = defaultdict(list), defaultdict(list)
+    correct_visibility = 0
+    for group in groups:
+        for prompt in group["prompts"]:
+            text = prompt["text"]
+            expected_family = expected_families[labels[text]]
+            if expected_family:
+                expected[expected_family].append(text)
+            if group["family"]:
+                actual[group["family"]].append(text)
+            correct_visibility += bool(group["family"]) == bool(expected_family)
+    return {
+        **precision_recall(pairs(expected.values()), pairs(actual.values())),
+        "correct_retrieval_visibility": correct_visibility,
+    }
+
+
+def retrieval(library, labels, queries):
+    query_results, timings = [], []
+    for label, texts in queries.items():
+        for query in texts:
+            started = time.monotonic()
+            hits = json.loads(cli(library, "search", query, "--limit", "3", "--examples", str(len(labels))))
+            timings.append(time.monotonic() - started)
+            found = [sorted({labels[item["text"]] for item in hit["examples"]}) for hit in hits]
+            rank = next((index for index, members in enumerate(found, 1) if members == [label]), None)
+            families = [hit["family"] for hit in hits if hit.get("family")]
+            query_results.append({
+                "query": query, "expected": label, "actual": found[0] if found else [],
+                "rank": rank, "top_3": found, "passed": rank == 1 if label else not hits,
+                "duplicate_families": len(families) - len(set(families)),
+            })
+    positives = [query for query in query_results if query["expected"] is not None]
+    negatives = [query for query in query_results if query["expected"] is None]
+    return {
+        "top_1": sum(item["passed"] for item in query_results),
+        "query_count": len(query_results),
+        "in_scope_top_1": sum(item["rank"] == 1 for item in positives),
+        "in_scope_recall_at_3": sum(item["rank"] is not None for item in positives) / len(positives),
+        "in_scope_mrr_at_3": sum(1 / item["rank"] if item["rank"] else 0 for item in positives) / len(positives),
+        "correct_abstentions": sum(item["passed"] for item in negatives),
+        "out_of_scope_count": len(negatives),
+        "duplicate_families": sum(item["duplicate_families"] for item in query_results),
+        "query_p95_ms_including_cli_startup": round(sorted(timings)[ceil(len(timings) * .95) - 1] * 1000, 1),
+        "queries": query_results,
+    }
+
+
+def evaluate(model, effort=None, backfill=False, suite="standard"):
+    cases, skills, queries = CASES, SKILLS, QUERIES
+    if suite == "consolidation":
+        cases, skills, queries = consolidation.CASES, consolidation.SKILLS, consolidation.QUERIES
     with tempfile.TemporaryDirectory(prefix="prompt-library-eval-") as temporary:
-        directory = Path(temporary)
-        library = build_fixture(directory, model, effort, backfill)
-        labels = {prompt: label for label, prompts in CASES.items() for prompt in prompts}
+        started = time.monotonic()
+        library = build_fixture(Path(temporary), model, effort, backfill, cases, skills)
+        seconds = round(time.monotonic() - started, 1)
+        labels = {prompt: label for label, prompts in cases.items() for prompt in prompts}
         groups = json.loads(library.read_text(encoding="utf-8"))["groups"]
-        expected = pairs(CASES.values())
-        actual = pairs([[prompt["text"] for prompt in group["prompts"]] for group in groups])
-        assigned = [prompt["text"] for group in groups for prompt in group["prompts"]]
-        assert len(assigned) == len(labels) and set(assigned) == set(labels), "Incomplete fixture coverage"
-        shared = len(expected & actual)
-        query_results = []
-        for label, queries in QUERIES.items():
-            for query in queries:
-                hits = json.loads(cli(library, "search", query, "--limit", "1", "--examples", "14"))
-                found = sorted({labels[item["text"]] for hit in hits for item in hit["examples"]})
-                query_results.append({"query": query, "expected": label, "actual": found,
-                                      "passed": found == ([label] if label else [])})
-        linked = set()
-        placeholders = set()
-        for group in groups:
-            members = {labels[item["text"]] for item in group["prompts"]}
-            for label, (skill, _) in SKILLS.items():
-                if members == {label}:
+        members = [[prompt["text"] for prompt in group["prompts"]] for group in groups]
+        originals = Counter(prompt for texts in members for prompt in texts)
+        if originals != Counter(labels.keys()):
+            raise RuntimeError("Expected each fixture original exactly once")
+        clustering = precision_recall(pairs(cases.values()), pairs(members))
+        linked, placeholders = set(), set()
+        representative_groups, diverse_groups = 0, 0
+        for group, texts in zip(groups, members):
+            intents = {labels[text] for text in texts}
+            for label, (skill, _) in skills.items():
+                if intents == {label}:
                     if skill in group["skills"]:
                         linked.add(label)
                     if "{{" in group["template"] and "}}" in group["template"]:
                         placeholders.add(label)
-        return {
-            "prompts": len(labels),
-            "groups": len(groups),
-            "pair_precision": shared / len(actual) if actual else 0,
-            "pair_recall": shared / len(expected),
-            "top_1": sum(item["passed"] for item in query_results),
-            "query_count": len(query_results),
+            if "representative_ids" in group:
+                prompts_by_id = {p["id"]: p for p in group["prompts"]}
+                representatives = group["representative_ids"]
+                if (1 <= len(representatives) <= 3 and len(set(representatives)) == len(representatives)
+                        and set(representatives) <= prompts_by_id.keys()):
+                    representative_groups += 1
+                    session_ids = {source["session_id"] for key in representatives
+                                   for source in prompts_by_id[key]["sources"] if source["origin"] == "human"}
+                    diverse_groups += len(session_ids) == len(representatives)
+        report = {
+            "suite": suite, "prompts": len(labels), "groups": len(groups),
+            "originals_preserved": sum(originals.values()),
+            "pair_precision": clustering["precision"], "pair_recall": clustering["recall"],
             "correct_skill_links": len(linked),
             "recurring_templates_with_placeholders": len(placeholders),
-            "recurring_intents": len(SKILLS),
-            "seconds": round(time.monotonic() - started, 1),
+            "recurring_intents": len(skills),
+            "representative_groups": representative_groups if not backfill else None,
+            "representative_groups_with_distinct_human_sessions": diverse_groups if not backfill else None,
+            "seconds": seconds,
             "usage": [{key: run[key] for key in ("operation", "model", "reasoning_effort", "tokens")}
                       for run in json.loads(cli(library, "usage"))],
-            "queries": query_results,
+            **retrieval(library, labels, queries),
         }
+        if suite == "consolidation":
+            report["family"] = family_metrics(groups, labels, consolidation.FAMILIES)
+        return report
+
+
+def checks(report):
+    """Fixture regression floors. Live model outputs can vary across runs."""
+    result = {
+        "cluster_precision_at_least_80_percent": report["pair_precision"] >= .8,
+        "cluster_recall_at_least_80_percent": report["pair_recall"] >= .8,
+        "top_1_at_least_80_percent": report["top_1"] / report["query_count"] >= .8,
+        "in_scope_recall_at_3_at_least_85_percent": report["in_scope_recall_at_3"] >= .85,
+        "abstention_at_least_75_percent": report["correct_abstentions"] / report["out_of_scope_count"] >= .75,
+        "no_duplicate_families": report["duplicate_families"] == 0,
+        "skill_links_on_most_recurring_intents":
+            report["correct_skill_links"] >= ceil(report["recurring_intents"] * .75),
+        "placeholders_on_most_recurring_intents":
+            report["recurring_templates_with_placeholders"] >= ceil(report["recurring_intents"] * .75),
+    }
+    if report["representative_groups"] is not None:
+        result["valid_representatives_in_every_group"] = report["representative_groups"] == report["groups"]
+        result["diverse_representatives_in_every_group"] = (
+            report["representative_groups_with_distinct_human_sessions"] == report["groups"]
+        )
+    if "family" in report:
+        family = report["family"]
+        result["family_precision_at_least_90_percent"] = family["precision"] >= .9
+        result["family_recall_at_least_90_percent"] = family["recall"] >= .9
+        result["browse_only_classification"] = family["correct_retrieval_visibility"] == report["prompts"]
+    return result
 
 
 if __name__ == "__main__":
@@ -135,5 +241,12 @@ if __name__ == "__main__":
     parser.add_argument("--model")
     parser.add_argument("--reasoning-effort")
     parser.add_argument("--backfill", action="store_true")
+    parser.add_argument("--suite", choices=("standard", "consolidation"), default="standard")
+    parser.add_argument("--check", action="store_true", help="exit 1 when a regression check fails")
     args = parser.parse_args()
-    print(json.dumps(evaluate(args.model, args.reasoning_effort, args.backfill), indent=2))
+    if args.backfill and args.suite == "consolidation":
+        parser.error("the consolidation suite requires refresh workflow families")
+    report = evaluate(args.model, args.reasoning_effort, args.backfill, args.suite)
+    report["checks"] = checks(report)
+    print(json.dumps(report, indent=2))
+    sys.exit(int(args.check and not all(report["checks"].values())))

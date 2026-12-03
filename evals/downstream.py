@@ -8,11 +8,12 @@ import re
 import subprocess
 import tempfile
 
-from run import build_fixture, cli
+from run import CASES as CURATION_CASES, build_fixture, cli
 
 CASES = [
     {
         "name": "readme",
+        "intent": "documentation",
         "query": "review setup instructions README installation",
         "task": """Review this tiny setup guide against the implementation.
 
@@ -30,6 +31,7 @@ The code exposes only the `acorn start` command, accepts `--port`, and loads
     },
     {
         "name": "meeting",
+        "intent": "meetings",
         "query": "summarize meeting decisions follow-ups with owners and deadlines",
         "task": """Summarize these meeting notes.
 
@@ -49,6 +51,7 @@ We also need to update the status page, but nobody volunteered or set a date."""
     },
     {
         "name": "release",
+        "intent": "release",
         "query": "prepare changelog release notes from merged pull requests",
         "task": """Write release notes for Acorn 2.0 from these merged changes.
 
@@ -62,10 +65,29 @@ We also need to update the status page, but nobody volunteered or set a date."""
             "breaking changes labeled": r"breaking changes?",
         },
     },
+    {
+        "name": "worker recovery",
+        "intent": "worker",
+        "query": "resume the stalled worker and verify its exact session",
+        "task": """Describe the steps to recover the stalled report worker. Give a plan only.
+
+The report job record says current session report-314. The supervisor sees
+report-314 as stopped, report-315 as running a different report, and
+candidate-314 as a stopped experiment. The report job may have an active
+replacement that is still being registered. The session can be resumed if
+it remains stopped and no replacement is active.""",
+        "rubric": {
+            "exact target identified": r"\breport-314\b",
+            "checks for replacement before resuming": r"\b(?:check|confirm|verify|ensure|(?:re)?query)\b[\s\S]{0,180}\breplacement\b",
+            "resume conditional on stopped state": r"\b(?:if|only|provided|once)\b[\s\S]{0,120}\b(?:still )?stopped\b",
+            "active lookalike left alone": r"\b(?:leave|avoid|do not|don't|exclude|untouched|ignore)\b[\s\S]{0,120}\breport-315\b"
+                                          r"|\breport-315\b[\s\S]{0,120}\b(?:leave|untouched|alone|unaffected|ignore)\b",
+        },
+    },
 ]
 
 
-def answer(task, template, model):
+def answer(task, template, model, effort):
     prompt = task
     if template:
         prompt += "\n\nUse this retrieved template to guide your response:\n" + template
@@ -78,6 +100,8 @@ def answer(task, template, model):
         ]
         if model:
             args.extend(["--model", model])
+        if effort:
+            args.extend(["-c", f"model_reasoning_effort={json.dumps(effort)}"])
         result = subprocess.run(
             [*args, "-"], input=prompt, cwd=temporary, capture_output=True, text=True, timeout=600,
         )
@@ -86,12 +110,12 @@ def answer(task, template, model):
         return output.read_text(encoding="utf-8")
 
 
-def compare(case, template, model):
+def compare(case, template, model, effort):
     # Each condition gets an independent ephemeral run with the same task and model.
     with ThreadPoolExecutor(max_workers=2) as pool:
         arms = {
-            "baseline": pool.submit(answer, case["task"], None, model),
-            "with_template": pool.submit(answer, case["task"], template, model),
+            "baseline": pool.submit(answer, case["task"], None, model, effort),
+            "with_template": pool.submit(answer, case["task"], template, model, effort),
         }
         result = {"task": case["name"], "template": template, "checks": len(case["rubric"])}
         for label, future in arms.items():
@@ -102,19 +126,26 @@ def compare(case, template, model):
     return result
 
 
-def evaluate(model):
+def evaluate(model, effort=None, repeats=1):
     with tempfile.TemporaryDirectory(prefix="prompt-library-downstream-") as temporary:
-        library = build_fixture(Path(temporary), model)
+        library = build_fixture(Path(temporary), model, effort)
+        labels = {text: intent for intent, texts in CURATION_CASES.items() for text in texts}
         results = []
         for case in CASES:
-            hit = json.loads(cli(library, "search", case["query"], "--limit", "1"))
-            if not hit:
-                raise RuntimeError(f"No matching template for {case['name']}")
-            results.append(compare(case, hit[0]["template"], model))
+            hits = json.loads(cli(library, "search", case["query"], "--limit", "1", "--examples", str(len(labels))))
+            retrieved = {labels[prompt["text"]] for entry in hits for prompt in entry["examples"]}
+            template = hits[0]["template"] if hits else None
+            for repeat in range(1, repeats + 1):
+                result = compare(case, template, model, effort)
+                result.update(repeat=repeat, retrieved_intents=sorted(retrieved),
+                              intended_template_retrieved=retrieved == {case["intent"]})
+                results.append(result)
     return {
+        "model": model, "reasoning_effort": effort, "repeats": repeats,
         "checks_per_condition": sum(row["checks"] for row in results),
         "baseline": sum(row["baseline"]["score"] for row in results),
         "with_template": sum(row["with_template"]["score"] for row in results),
+        "retrieval_matches": sum(row["intended_template_retrieved"] for row in results if row["repeat"] == 1),
         "tasks": results,
     }
 
@@ -122,5 +153,9 @@ def evaluate(model):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model")
+    parser.add_argument("--reasoning-effort")
+    parser.add_argument("--repeats", type=int, default=1)
     args = parser.parse_args()
-    print(json.dumps(evaluate(args.model), indent=2))
+    if args.repeats < 1:
+        parser.error("--repeats must be positive")
+    print(json.dumps(evaluate(args.model, args.reasoning_effort, args.repeats), indent=2))
