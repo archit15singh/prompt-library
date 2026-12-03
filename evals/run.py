@@ -61,28 +61,33 @@ def pairs(groups):
     return {frozenset(pair) for group in groups for pair in combinations(group, 2)}
 
 
+def build_fixture(directory, model):
+    session = directory / "session.jsonl"
+    catalog = directory / "skills"
+    library = directory / "library.json"
+    with session.open("w", encoding="utf-8") as stream:
+        # Interleave intents so adjacency cannot stand in for clustering.
+        for index in range(max(map(len, CASES.values()))):
+            for prompts in CASES.values():
+                if index < len(prompts):
+                    row = {"type": "event_msg",
+                           "payload": {"type": "user_message", "message": prompts[index]}}
+                    stream.write(json.dumps(row) + "\n")
+    for name, description in SKILLS.values():
+        skill = catalog / name / "SKILL.md"
+        skill.parent.mkdir(parents=True)
+        skill.write_text(f"---\nname: {name}\ndescription: {description}\n---\n", encoding="utf-8")
+    cli(library, "refresh", str(session), "--skills", str(catalog),
+        *(["--model", model] if model else []))
+    return library
+
+
 def evaluate(model):
     started = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="prompt-library-eval-") as temporary:
         directory = Path(temporary)
-        session = directory / "session.jsonl"
-        catalog = directory / "skills"
-        library = directory / "library.json"
+        library = build_fixture(directory, model)
         labels = {prompt: label for label, prompts in CASES.items() for prompt in prompts}
-        with session.open("w", encoding="utf-8") as stream:
-            # Interleave intents so adjacency cannot stand in for clustering.
-            for index in range(max(map(len, CASES.values()))):
-                for prompts in CASES.values():
-                    if index < len(prompts):
-                        row = {"type": "event_msg",
-                               "payload": {"type": "user_message", "message": prompts[index]}}
-                        stream.write(json.dumps(row) + "\n")
-        for name, description in SKILLS.values():
-            skill = catalog / name / "SKILL.md"
-            skill.parent.mkdir(parents=True)
-            skill.write_text(f"---\nname: {name}\ndescription: {description}\n---\n", encoding="utf-8")
-        cli(library, "refresh", str(session), "--skills", str(catalog),
-            *(["--model", model] if model else []))
         groups = json.loads(library.read_text(encoding="utf-8"))["groups"]
         expected = pairs(CASES.values())
         actual = pairs([[prompt["text"] for prompt in group["prompts"]] for group in groups])

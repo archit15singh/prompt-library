@@ -81,3 +81,16 @@ In the initial live comparison, clustering precision and recall were both 100%
 on the fixture, and all four expected skill links were present in both runs.
 Search went from 8/10 to 10/10 after it stopped matching on common function words
 alone. Both out-of-scope queries then returned an empty result.
+
+### Downstream task comparison
+
+Run `python3 evals/downstream.py` to compare three held-out synthetic tasks with
+and without the matching generated template. Both conditions use independent
+ephemeral Codex runs with the same task text and model. The report includes the
+answers and rubric checks for a documentation review, meeting summary, and
+release notes. It makes one curation call and six task calls.
+
+The initial run scored 12/13 without templates and 13/13 with templates. The
+difference was the separation of meeting decisions from follow-ups. The
+documentation and release-note tasks tied. This small comparison measures
+checklist adherence on the fixture.
