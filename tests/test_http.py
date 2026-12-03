@@ -3,10 +3,11 @@
 from http.client import HTTPConnection
 import json
 from pathlib import Path
-import selectors
+from queue import Empty, Queue
 import subprocess
 import sys
 import tempfile
+from threading import Thread
 import unittest
 from urllib.parse import urlsplit
 
@@ -29,10 +30,15 @@ class ViewerIntegrationTest(unittest.TestCase):
              "ui", "--port", "0"], cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         )
         self.addCleanup(self.stop_server)
-        with selectors.DefaultSelector() as selector:
-            selector.register(self.server.stdout, selectors.EVENT_READ)
-            self.assertTrue(selector.select(timeout=5), "Viewer did not announce its listening address")
-        address = self.server.stdout.readline().strip().removeprefix("Prompt Library: ")
+        # Read the subprocess pipe directly to avoid platform-dependent readiness polling.
+        ready = Queue()
+        reader = Thread(target=lambda: ready.put(self.server.stdout.readline()), daemon=True)
+        reader.start()
+        try:
+            announcement = ready.get(timeout=10)
+        except Empty:
+            self.fail("Viewer did not announce its listening address")
+        address = announcement.strip().removeprefix("Prompt Library: ")
         self.assertIsNotNone(urlsplit(address).port, address)
         self.port = urlsplit(address).port
 
