@@ -63,6 +63,7 @@ pathlib.Path(args[args.index('--output-last-message') + 1]).write_text(json.dump
         self.assertEqual(len(group["examples"][1]["sources"]), 1)
         self.assertEqual(group["prompt_count"], 2)
         self.assertEqual(json.loads(self.cli("search", "zzzzinvalid").stdout), [])
+        self.assertEqual(json.loads(self.cli("search", "what is the capital of Japan").stdout), [])
         self.assertIn("Library is current", self.refresh().stderr)
         self.assertEqual((self.directory / "calls").read_text(), "called\n")
 

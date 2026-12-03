@@ -66,3 +66,18 @@ Start a new Codex session and ask it to use the prompt library for a recurring t
 ```sh
 python3 -m unittest discover -s tests -v
 ```
+
+## Live evaluation
+
+Run `python3 evals/run.py` to evaluate one live curation run through the CLI.
+It creates a temporary library using 14 synthetic prompts with labeled intents,
+four example skills, and ten separate retrieval queries. The JSON report includes
+pairwise clustering precision and recall, top-result accuracy (including queries
+with no relevant group), expected skill links, and template placeholder coverage.
+The results measure curation and retrieval on this fixture. They vary by model
+and do not measure how well a later agent executes the retrieved workflow.
+
+In the initial live comparison, clustering precision and recall were both 100%
+on the fixture, and all four expected skill links were present in both runs.
+Search went from 8/10 to 10/10 after it stopped matching on common function words
+alone. Both out-of-scope queries then returned an empty result.
