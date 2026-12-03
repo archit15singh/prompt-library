@@ -71,6 +71,14 @@ prompt-library refresh --watch 3600
 
 Run this under your preferred process supervisor, or schedule the one-shot `prompt-library refresh` with an absolute executable path. Refresh skips the model call if selected inputs are unchanged. The previous library stays usable while a new one is generated and validated.
 
+Refresh consolidates paraphrases into one reusable template per action and organizes
+related actions into workflow families in the same Codex request. It uses previous
+workflow labels as hints when available and retains every selected original prompt
+with its source. Context-specific one-offs stay available via `list` and the viewer.
+CLI search returns up to three relevant results by default and picks the best
+matching action from each family. Use `--examples 3` to include representative
+originals. Older libraries and monthly backfills without families remain searchable.
+
 #### Restarting on macOS
 
 For a one-shot LaunchAgent that runs `prompt-library refresh`, use

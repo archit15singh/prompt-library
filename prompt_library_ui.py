@@ -90,6 +90,9 @@ def details(group, match):
         badges = []
     matched = (f'<p class="match">Matched {escape(match["field"])} · {escape(match["snippet"])}</p>'
                if match else "")
+    family = group.get("family")
+    family_label = (f'<p class="match">{escape(family or "Browse only")}</p>'
+                    if family is not None else "")
     examples = []
     for prompt in examples_for(prompts, len(prompts)):
         source = prompt.get("representative_source", {})
@@ -104,6 +107,7 @@ def details(group, match):
         examples.append(f"<blockquote>{escape(prompt['text'])}{provenance}</blockquote>")
     return f"""
       <h2>{escape(group['title'])}</h2>
+      {family_label}
       <p>{escape(group['when'])}</p>
       {matched}
       <p class="match">{escape(" · ".join(badges))}</p>
@@ -142,7 +146,8 @@ def library_switch(choices, active, query):
 
 
 def render(groups, query, selected, search, explain, choices, active, message=""):
-    matches = search(groups, query, len(groups)) if query.strip() else groups
+    matches = (search(groups, query, len(groups), distinct_families=False, include_browse_only=True)
+               if query.strip() else groups)
     positions = {id(group): index for index, group in enumerate(groups)}
     group = next((group for group in matches if str(positions[id(group)]) == selected),
                  matches[0] if matches else None)

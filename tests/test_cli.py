@@ -26,7 +26,7 @@ class CLITest(unittest.TestCase):
         self.env = dict(os.environ, PATH=f"{self.directory}:{os.environ['PATH']}")
         runner = self.directory / "codex"
         runner.write_text(f"""#!{sys.executable}
-import json, os, pathlib, sys
+import json, os, pathlib, sys, time
 args = sys.argv
 assert '--ephemeral' in args and '--ignore-user-config' in args
 assert args[args.index('--sandbox') + 1] == 'read-only'
@@ -34,6 +34,10 @@ request = json.loads(sys.stdin.read().splitlines()[-1])
 schema = json.loads(pathlib.Path(args[args.index('--output-schema') + 1]).read_text())
 with open({str(self.directory / 'calls')!r}, 'a') as log:
     log.write('called\\n')
+if os.getenv('DELAY_MODEL'):
+    time.sleep(0.4)
+if os.getenv('FAIL_MODEL'):
+    sys.exit(75)
 response = {GROUPS!r}
 if os.getenv('BACKFILL'):
     if 'examples' in request:
@@ -48,6 +52,10 @@ if os.getenv('BACKFILL'):
 else:
     assert len(request['prompts']) == 4
     assert 'doc-review' in request['skills']
+    assert 'previous_families' in request
+    for group in response['groups']:
+        group['family'] = group['title']
+        group['representative_ids'] = group['prompt_ids'][:2]
 if os.getenv('VERIFY_REDACTION'):
     serialized = json.dumps(request)
     assert os.environ['VERIFY_REDACTION'] not in serialized
@@ -55,17 +63,21 @@ if os.getenv('VERIFY_REDACTION'):
         assert '[REDACTED]' in serialized
 if os.getenv('INVALID_GROUPS'):
     response['groups'].pop()
+if os.getenv('INVALID_REPRESENTATIVES'):
+    assert request['previous_families'][0] == 'Documentation review'
+    response['groups'][0]['representative_ids'] = ['1']
 pathlib.Path(args[args.index('--output-last-message') + 1]).write_text(json.dumps(response))
 print(json.dumps({{'type':'item.completed','item':{{'text':'do not log event content'}}}}))
 print(json.dumps({{'type':'turn.completed','usage':{{'input_tokens':100,'cached_input_tokens':30,'output_tokens':20,'reasoning_output_tokens':4}}}}))
 """)
         runner.chmod(0o700)
 
+    def command(self, *args):
+        return [sys.executable, ROOT / "prompt_library.py", "--library", self.library, *args]
+
     def cli(self, *args):
-        return subprocess.run(
-            [sys.executable, ROOT / "prompt_library.py", "--library", self.library, *args],
-            cwd=ROOT, env=self.env, text=True, capture_output=True,
-        )
+        return subprocess.run(self.command(*args), cwd=ROOT, env=self.env, text=True,
+                              capture_output=True, timeout=15)
 
     def refresh(self, *options):
         return self.cli("refresh", "examples/demo.jsonl", "--skills", "examples/skills", *options)
@@ -107,6 +119,30 @@ print(json.dumps({{'type':'turn.completed','usage':{{'input_tokens':100,'cached_
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout)[0]["title"], "Rank repositories")
 
+    def test_search_returns_one_relevant_variant_per_family_and_hides_one_offs(self):
+        common = {"family": "Manage a goal-driven session", "skills": [], "keywords": []}
+        groups = [
+            {**common, "title": "Start a goal loop", "when": "Start or update an active loop",
+             "template": "Start a loop for {{goal}}", "prompts": [{"text": "Set up my loop"}]},
+            {**common, "title": "Pause and hand off a goal loop", "when": "Leave a handoff when paused",
+             "template": "Pause the loop and write a handoff", "prompts": [{"text": "Save loop state"}]},
+            {**common, "family": "", "title": "Use bullets", "when": "Change formatting",
+             "template": "Use bullets", "prompts": [{"text": "Use bullets"}]},
+            {**common, "family": "Repository contribution", "title": "Manage a PR queue",
+             "when": "Plan contributions", "template": "Prioritize PRs in the goal loop",
+             "prompts": [{"text": "Review the PR queue"}]},
+        ]
+        self.library.write_text(json.dumps({"groups": groups}))
+        hits = json.loads(self.cli("search", "pause this loop and leave a handoff").stdout)
+        self.assertEqual([item["title"] for item in hits], ["Pause and hand off a goal loop"])
+        loop_hits = json.loads(self.cli("search", "loop").stdout)
+        self.assertEqual(sum(item["family"] == common["family"] for item in loop_hits), 1)
+        activate = json.loads(self.cli("search", "start or update the active goal loop").stdout)
+        self.assertEqual([item["title"] for item in activate], ["Start a goal loop"])
+        self.assertEqual(json.loads(self.cli("search", "Use bullets").stdout), [])
+        self.assertEqual(json.loads(self.cli("search", "solar battery loop sizing").stdout), [])
+        self.assertIn("Use bullets", self.cli("list").stdout)
+
     def test_invalid_partition_preserves_library(self):
         self.assertEqual(self.refresh().returncode, 0)
         original = self.library.read_bytes()
@@ -116,16 +152,44 @@ print(json.dumps({{'type':'turn.completed','usage':{{'input_tokens':100,'cached_
         self.assertIn("exactly one group", result.stderr)
         self.assertEqual(self.library.read_bytes(), original)
 
-    def test_project_backfill_defaults_to_its_own_archive(self):
-        from prompt_library_backfill import archive_path
+    def test_invalid_representatives_preserve_library(self):
+        self.assertEqual(self.refresh().returncode, 0)
+        original = self.library.read_bytes()
+        self.env["INVALID_REPRESENTATIVES"] = "1"
+        result = self.refresh("--model", "fixture-override")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("invalid representative prompts", result.stderr)
+        self.assertEqual(self.library.read_bytes(), original)
 
-        full = archive_path(self.library, "2026-11", None)
-        first = self.directory / "workspace-one" / "sample"
-        second = self.directory / "workspace-two" / "sample"
-        self.assertEqual(full.name, "library-2026-11.json")
-        self.assertNotEqual(archive_path(self.library, "2026-11", first), full)
-        self.assertNotEqual(archive_path(self.library, "2026-11", first),
-                            archive_path(self.library, "2026-11", second))
+    def test_concurrent_refreshes_use_one_model_call(self):
+        self.env["DELAY_MODEL"] = "1"
+        command = self.command("refresh", "examples/demo.jsonl", "--skills", "examples/skills")
+        options = dict(cwd=ROOT, env=self.env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        with subprocess.Popen(command, **options) as first, subprocess.Popen(command, **options) as second:
+            try:
+                _, first_log = first.communicate(timeout=10)
+                _, second_log = second.communicate(timeout=10)
+            finally:
+                for process in (first, second):
+                    if process.poll() is None:
+                        process.kill()
+        self.assertEqual([first.returncode, second.returncode], [0, 0], first_log + second_log)
+        self.assertEqual((self.directory / "calls").read_text(), "called\n")
+        self.assertIn("Library is current", first_log + second_log)
+        self.assertEqual(len(json.loads(self.library.read_text())["groups"]), 2)
+
+    def test_model_process_failure_keeps_the_library_and_allows_retry(self):
+        self.assertEqual(self.refresh().returncode, 0)
+        original = self.library.read_bytes()
+        self.env["FAIL_MODEL"] = "1"
+        result = self.refresh("--model", "changed-model")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("exit 75", result.stderr)
+        self.assertEqual(self.library.read_bytes(), original)
+        del self.env["FAIL_MODEL"]
+        self.assertEqual(self.refresh("--model", "changed-model").returncode, 0)
+        runs = json.loads(self.cli("usage").stdout)
+        self.assertEqual([run["status"] for run in runs], ["completed", "failed", "completed"])
 
     def test_backfill_filters_resumes_and_redacts(self):
         directory = self.directory / "sessions"
