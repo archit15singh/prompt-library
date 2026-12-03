@@ -61,7 +61,7 @@ def pairs(groups):
     return {frozenset(pair) for group in groups for pair in combinations(group, 2)}
 
 
-def build_fixture(directory, model):
+def build_fixture(directory, model, effort=None, backfill=False):
     session = directory / "session.jsonl"
     catalog = directory / "skills"
     library = directory / "library.json"
@@ -70,27 +70,31 @@ def build_fixture(directory, model):
         for index in range(max(map(len, CASES.values()))):
             for prompts in CASES.values():
                 if index < len(prompts):
-                    row = {"type": "event_msg",
+                    row = {"type": "event_msg", "timestamp": "2026-11-15T00:00:00Z",
                            "payload": {"type": "user_message", "message": prompts[index]}}
                     stream.write(json.dumps(row) + "\n")
     for name, description in SKILLS.values():
         skill = catalog / name / "SKILL.md"
         skill.parent.mkdir(parents=True)
         skill.write_text(f"---\nname: {name}\ndescription: {description}\n---\n", encoding="utf-8")
-    cli(library, "refresh", str(session), "--skills", str(catalog),
-        *(["--model", model] if model else []))
+    operation = ["backfill", "--month", "2026-11", "--batch-size", "7"] if backfill else ["refresh"]
+    # Positional paths precede flags because the CLI supports multiple input paths.
+    cli(library, operation[0], str(session), "--skills", str(catalog), *operation[1:],
+        *(["--model", model] if model else []), *(["--reasoning-effort", effort] if effort else []))
     return library
 
 
-def evaluate(model):
+def evaluate(model, effort=None, backfill=False):
     started = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="prompt-library-eval-") as temporary:
         directory = Path(temporary)
-        library = build_fixture(directory, model)
+        library = build_fixture(directory, model, effort, backfill)
         labels = {prompt: label for label, prompts in CASES.items() for prompt in prompts}
         groups = json.loads(library.read_text(encoding="utf-8"))["groups"]
         expected = pairs(CASES.values())
         actual = pairs([[prompt["text"] for prompt in group["prompts"]] for group in groups])
+        assigned = [prompt["text"] for group in groups for prompt in group["prompts"]]
+        assert len(assigned) == len(labels) and set(assigned) == set(labels), "Incomplete fixture coverage"
         shared = len(expected & actual)
         query_results = []
         for label, queries in QUERIES.items():
@@ -120,6 +124,8 @@ def evaluate(model):
             "recurring_templates_with_placeholders": len(placeholders),
             "recurring_intents": len(SKILLS),
             "seconds": round(time.monotonic() - started, 1),
+            "usage": [{key: run[key] for key in ("operation", "model", "reasoning_effort", "tokens")}
+                      for run in json.loads(cli(library, "usage"))],
             "queries": query_results,
         }
 
@@ -127,5 +133,7 @@ def evaluate(model):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model")
+    parser.add_argument("--reasoning-effort")
+    parser.add_argument("--backfill", action="store_true")
     args = parser.parse_args()
-    print(json.dumps(evaluate(args.model), indent=2))
+    print(json.dumps(evaluate(args.model, args.reasoning_effort, args.backfill), indent=2))

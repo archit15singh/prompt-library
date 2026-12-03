@@ -5,5 +5,7 @@ build/
 dist/
 library.json
 library.json.lock
+*.json.lock
+*.json.backfill/
 *.jsonl
 !examples/*.jsonl

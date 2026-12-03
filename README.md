@@ -30,11 +30,38 @@ prompt-library list
 prompt-library search "review documentation setup"
 ```
 
-With no input paths, refresh scans `sessions` and `archived_sessions` under `CODEX_HOME` (default `~/.codex`). It reads Codex JSONL and JSON arrays or exports with a `messages` or `items` array. It selects up to 60 distinct prompts from the most recently modified logs, folds exact duplicates together, and keeps file and record references for the occurrences encountered. Use `refresh --limit 100` to increase the window or pass paths to scope it to a subset. Codex receives up to 1,200 characters per prompt. The local library keeps the full selected prompts.
+With no input paths, refresh scans `sessions` and `archived_sessions` under `CODEX_HOME` (default `~/.codex`). It reads Codex JSONL and JSON arrays or exports with a `messages` or `items` array. It selects up to 60 distinct prompts from the most recently modified logs, folds exact duplicates together, and keeps source file, record, session, timestamp, project and origin when known. Use `refresh --limit 100` to increase the window or pass paths to scope it to a subset.
+
+By default, refresh and backfill include human sessions and inputs of unknown origin, such as older exports. Use `--source all` to include spawned threads and scripted runs, or repeat `--source` to select particular origins. Search and the viewer report confirmed human-session counts separately and prefer examples from different sessions. Search also returns a short match explanation.
 
 Refresh also reads skill names and short descriptions from `$CODEX_HOME/skills` and `~/.agents/skills`. Pass `--skills /path/to/skills` to use a specific catalog. Each group has a title, matching keywords, a template with placeholders, optional skill links, and the original grouped prompts.
 
-The default library is `~/.local/share/prompt-library/library.json`. Set `PROMPT_LIBRARY` or use `--library` before the subcommand for a different location. Refresh sends the selected prompt excerpts and skill descriptions through your Codex account. Search and list run locally. Keep the library private if your prompts contain sensitive information.
+The default library is `~/.local/share/prompt-library/library.json`. Set `PROMPT_LIBRARY` or use `--library` before the subcommand for a different location. Refresh and backfill send selected prompt excerpts and skill descriptions through your Codex account after masking recognizable credentials. This is best-effort masking. The local library keeps the full originals. Search and list run locally.
+
+### Backfill a month
+
+```sh
+prompt-library backfill --month 2026-11 --timezone Asia/Kolkata --project ~/projects/my-repo
+```
+
+Omit `--project` for all projects. Backfill uses turn timestamps in the chosen time zone (UTC by default) and treats the next month's start as exclusive. An all-project backfill defaults to `~/.local/share/prompt-library/library-YYYY-MM.json`. A project-scoped backfill uses a separate filename with a project label and path hash. Pass `--library` before the subcommand to pick a specific file. Restart with the same inputs to reuse completed checkpoints. The finished archive is written only when every selected prompt is assigned.
+
+### Inspect usage
+
+```sh
+prompt-library usage
+prompt-library --library ~/.local/share/prompt-library/library-2026-11.json usage
+```
+
+Each model-backed run logs status, duration, configured model and reasoning effort, redaction counts, and any available token counts to a private sidecar. Token counts include input, cached input, output and reasoning outputs when Codex reports them. The sidecar contains no prompt text or estimated bills. Pass `--model` and `--reasoning-effort` to record explicit settings rather than relying on Codex defaults.
+
+### Browse in a browser
+
+Run `prompt-library ui` and open `http://127.0.0.1:8765/`. Search for a task,
+open a group to see its original prompts and linked skills, or copy its template.
+The viewer reads the same local library as the CLI and is available only on loopback.
+Place monthly archives named `library-YYYY-MM.json` beside `library.json` to
+switch between them in the viewer.
 
 ### Run in the background
 
@@ -43,6 +70,18 @@ prompt-library refresh --watch 3600
 ```
 
 Run this under your preferred process supervisor, or schedule the one-shot `prompt-library refresh` with an absolute executable path. Refresh skips the model call if selected inputs are unchanged. The previous library stays usable while a new one is generated and validated.
+
+#### Restarting on macOS
+
+For a one-shot LaunchAgent that runs `prompt-library refresh`, use
+`KeepAlive = { SuccessfulExit = false }` with `ThrottleInterval = 300`.
+launchd retries a failed or terminated run and limits how frequently it starts
+the job. A successful refresh idles until the next scheduled run. Use
+`StartCalendarInterval = { Minute = 0 }` for an hourly schedule that coalesces
+missed sleep-time triggers into one wake-up run. The refresh already has a
+ten-minute Codex timeout and keeps the previous library if curation fails.
+[Apple launchd configuration reference](https://github.com/apple-oss-distributions/launchd/blob/main/man/launchd.plist.5)
+· [Apple scheduled jobs guide](https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPSystemStartup/Chapters/ScheduledJobs.html)
 
 ### Retrieve templates from Codex
 
@@ -70,6 +109,7 @@ python3 -m unittest discover -s tests -v
 ## Live evaluation
 
 Run `python3 evals/run.py` to evaluate one live curation run through the CLI.
+Add `--backfill` to evaluate the resumable archive path on that same fixture.
 It creates a temporary library using 14 synthetic prompts with labeled intents,
 four example skills, and ten separate retrieval queries. The JSON report includes
 pairwise clustering precision and recall, top-result accuracy (including queries
@@ -81,6 +121,14 @@ In the initial live comparison, clustering precision and recall were both 100%
 on the fixture, and all four expected skill links were present in both runs.
 Search went from 8/10 to 10/10 after it stopped matching on common function words
 alone. Both out-of-scope queries then returned an empty result.
+
+With GPT-6.1 Terra at medium effort, both the single refresh and the batched
+backfill retrieved the correct result or abstained on all 10 queries. The
+refresh scored 100% pairwise precision and recall. The backfill scored 92.3%
+precision and 100% recall because its catch-all grouped two unrelated one-offs.
+Both assigned all 14 prompts and linked all four expected skills. After prompting
+the backfill to keep clear one-off intents separate when the group budget allows,
+a rerun reached 100% pairwise precision and recall, with the same retrieval score.
 
 ### Downstream task comparison
 

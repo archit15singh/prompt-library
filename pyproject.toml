@@ -14,4 +14,4 @@ license = {file = "LICENSE"}
 prompt-library = "prompt_library:main"
 
 [tool.setuptools]
-py-modules = ["prompt_library"]
+py-modules = ["prompt_library", "prompt_library_ui", "prompt_library_runtime", "prompt_library_sources", "prompt_library_backfill"]
